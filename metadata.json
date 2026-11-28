@@ -1,0 +1,6 @@
+{
+  "name": "Patreon Hub",
+  "description": "Direct creator funding platform built with the MERN stack, GitHub OAuth, locked-amount UPI QR codes, and Razorpay verified payment requests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
