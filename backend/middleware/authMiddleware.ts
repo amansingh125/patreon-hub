@@ -9,7 +9,22 @@ export const SESSION_COOKIE_NAME = 'patreon_hub_session';
 const FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET?.trim() || FALLBACK_SECRET;
+  const explicit = process.env.SESSION_SECRET?.trim();
+  if (explicit) return explicit;
+
+  const seed = [
+    process.env.GITHUB_CLIENT_SECRET?.trim(),
+    process.env.MONGODB_URI?.trim(),
+    process.env.RAZORPAY_KEY_SECRET?.trim(),
+  ]
+    .filter(Boolean)
+    .join('|');
+
+  if (seed) {
+    return crypto.createHash('sha256').update(`patreon-hub:${seed}`).digest('hex');
+  }
+
+  return FALLBACK_SECRET;
 }
 
 export interface SessionPayload {

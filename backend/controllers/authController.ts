@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { connectDB, isDBConnected } from '../config/db.ts';
+import { ensureDBConnected, isDBConnected } from '../config/db.ts';
 import {
   AuthenticatedRequest,
   createOAuthState,
@@ -10,14 +10,46 @@ import {
 } from '../middleware/authMiddleware.ts';
 import { User } from '../models/User.ts';
 
+function getFirstHeaderValue(header: string | string[] | undefined): string {
+  if (!header) return '';
+  const raw = Array.isArray(header) ? header[0] : header;
+  return raw.split(',')[0].trim();
+}
+
+function isLocalHost(host: string): boolean {
+  return /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+}
+
+function isHttpsRequest(req: Request, appUrl: string): boolean {
+  const proto = getFirstHeaderValue(req.headers['x-forwarded-proto']);
+  return Boolean(req.secure || proto === 'https' || appUrl.startsWith('https://'));
+}
+
 function getAppBaseUrl(req: Request): string {
-  const envUrl = process.env.APP_URL?.trim();
-  if (envUrl && envUrl !== 'MY_APP_URL') {
-    return envUrl.replace(/\/+$/, '');
+  const protoHeader = getFirstHeaderValue(req.headers['x-forwarded-proto']);
+  const hostHeader =
+    getFirstHeaderValue(req.headers['x-forwarded-host']) ||
+    getFirstHeaderValue(req.get('host'));
+  const protocol = protoHeader || req.protocol || 'https';
+  const requestOrigin = hostHeader ? `${protocol}://${hostHeader}` : '';
+
+  const rawEnvUrl = process.env.APP_URL?.trim();
+  if (rawEnvUrl && rawEnvUrl !== 'MY_APP_URL') {
+    const normalizedEnvUrl = (
+      /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : `https://${rawEnvUrl}`
+    ).replace(/\/+$/, '');
+    try {
+      const envHost = new URL(normalizedEnvUrl).host;
+      if (hostHeader && !isLocalHost(hostHeader) && isLocalHost(envHost)) {
+        return requestOrigin;
+      }
+      return normalizedEnvUrl;
+    } catch {
+      // Fall through to requestOrigin
+    }
   }
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
-  return `${protocol}://${host}`;
+
+  return requestOrigin || 'http://localhost:3000';
 }
 
 function sanitizeUsernameBase(raw: string): string {
@@ -126,6 +158,21 @@ function renderPopupHtml(payload: { ok: boolean; token?: string; message: string
 }
 
 export async function handleGitHubCallback(req: Request, res: Response): Promise<void> {
+  const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+  const oauthErrorDescription =
+    typeof req.query.error_description === 'string' ? req.query.error_description : '';
+  if (oauthError) {
+    res
+      .status(400)
+      .send(
+        renderPopupHtml({
+          ok: false,
+          message: oauthErrorDescription || 'GitHub authorization was cancelled or denied.',
+        })
+      );
+    return;
+  }
+
   const code = typeof req.query.code === 'string' ? req.query.code : '';
   const state = typeof req.query.state === 'string' ? req.query.state : '';
 
@@ -146,7 +193,7 @@ export async function handleGitHubCallback(req: Request, res: Response): Promise
   }
 
   if (!isDBConnected()) {
-    await connectDB();
+    await ensureDBConnected();
   }
   if (!isDBConnected()) {
     res
@@ -254,12 +301,13 @@ export async function handleGitHubCallback(req: Request, res: Response): Promise
     }
 
     const sessionToken = createSessionToken(user._id.toString(), user.githubId);
+    const useHttpsCookie = isHttpsRequest(req, appUrl);
 
     res.cookie(SESSION_COOKIE_NAME, sessionToken, {
       httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      partitioned: true,
+      secure: useHttpsCookie,
+      sameSite: useHttpsCookie ? 'none' : 'lax',
+      ...(useHttpsCookie ? { partitioned: true } : {}),
       maxAge: 7 * 24 * 60 * 60 * 1000,
       path: '/',
     });
@@ -290,12 +338,14 @@ export function getCurrentUser(req: AuthenticatedRequest, res: Response): void {
   res.json({ user: serializeUser(req.user) });
 }
 
-export function logoutUser(_req: Request, res: Response): void {
+export function logoutUser(req: Request, res: Response): void {
+  const appUrl = getAppBaseUrl(req);
+  const useHttpsCookie = isHttpsRequest(req, appUrl);
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
-    partitioned: true,
+    secure: useHttpsCookie,
+    sameSite: useHttpsCookie ? 'none' : 'lax',
+    ...(useHttpsCookie ? { partitioned: true } : {}),
     path: '/',
   });
   res.json({ success: true });

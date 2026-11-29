@@ -8,6 +8,7 @@ interface AuthContextValue {
   oauthLoading: boolean;
   retryingDb: boolean;
   health: HealthStatus | null;
+  healthError: string | null;
   refreshUser: () => Promise<UserProfile | null>;
   refreshHealth: (retry?: boolean) => Promise<HealthStatus | null>;
   retryDatabaseConnection: () => Promise<boolean>;
@@ -24,14 +25,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [oauthLoading, setOauthLoading] = useState(false);
   const [retryingDb, setRetryingDb] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const { showToast } = useToast();
 
   const refreshHealth = useCallback(async (retry = false): Promise<HealthStatus | null> => {
     try {
       const data = await api.getHealth(retry);
       setHealth(data);
+      setHealthError(null);
       return data;
-    } catch {
+    } catch (error) {
+      setHealthError(
+        error instanceof Error ? error.message : 'Unable to reach backend API (/api/health).'
+      );
       return null;
     }
   }, []);
@@ -153,6 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         oauthLoading,
         retryingDb,
         health,
+        healthError,
         refreshUser,
         refreshHealth,
         retryDatabaseConnection,

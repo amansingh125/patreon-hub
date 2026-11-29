@@ -10,6 +10,7 @@ export function LoginPage() {
     oauthLoading,
     retryingDb,
     health,
+    healthError,
     loginWithGitHub,
     retryDatabaseConnection,
   } = useAuth();
@@ -25,7 +26,7 @@ export function LoginPage() {
     typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback';
 
   const missingConfig =
-    health && (!health.mongoConnected || !health.githubOAuthConfigured);
+    Boolean(healthError) || Boolean(health && (!health.mongoConnected || !health.githubOAuthConfigured));
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-140px)] max-w-6xl items-center justify-center px-4 py-16 sm:px-6">
@@ -46,7 +47,11 @@ export function LoginPage() {
               <AlertCircle className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" aria-hidden="true" />
               <div className="space-y-2 flex-1">
                 <p className="font-semibold text-zinc-950">Connection setup needed</p>
-                {!health.mongoConfigured ? (
+                {healthError ? (
+                  <p>
+                    Backend API is currently unreachable ({healthError}). Ensure the Express API routes and serverless configuration are deployed.
+                  </p>
+                ) : !health?.mongoConfigured ? (
                   <p>
                     MongoDB Atlas is not configured yet. Add <code className="font-mono">MONGODB_URI</code> in your environment secrets.
                   </p>
@@ -78,7 +83,7 @@ export function LoginPage() {
                   </div>
                 ) : null}
 
-                {!health.githubOAuthConfigured && (
+                {health && !health.githubOAuthConfigured && (
                   <p>
                     Add <code className="font-mono">GITHUB_CLIENT_ID</code> and{' '}
                     <code className="font-mono">GITHUB_CLIENT_SECRET</code>, and set your GitHub OAuth Authorization callback URL to:
