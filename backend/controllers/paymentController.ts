@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import { ensureDBConnected, isDBConnected } from '../config/db.ts';
 import { AuthenticatedRequest } from '../middleware/authMiddleware.ts';
@@ -14,6 +15,55 @@ function getRazorpayInstance(): Razorpay | null {
     key_id: keyId,
     key_secret: keySecret,
   });
+}
+
+/**
+ * Reconciles recent pending/failed Razorpay orders directly with Razorpay's API
+ * so payments captured in Razorpay still reflect as 'paid' even if the browser
+ * closed before /api/payments/verify completed.
+ */
+export async function reconcilePendingRazorpayOrders(creatorUsername?: string): Promise<void> {
+  const razorpay = getRazorpayInstance();
+  if (!razorpay || !isDBConnected()) return;
+
+  const cutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const query: Record<string, unknown> = {
+    paymentMethod: { $ne: 'upi' },
+    status: { $in: ['created', 'failed'] },
+    razorpayOrderId: { $regex: '^order_' },
+    date: { $gte: cutoff },
+  };
+  if (creatorUsername) {
+    query.creatorUsername = creatorUsername.toLowerCase();
+  }
+
+  try {
+    const pendingOrders = await Payment.find(query).sort({ date: -1 }).limit(5);
+    if (pendingOrders.length === 0) return;
+
+    await Promise.all(
+      pendingOrders.map(async (record) => {
+        try {
+          const paymentsResp = (await razorpay.orders.fetchPayments(record.razorpayOrderId)) as {
+            items?: Array<{ id: string; status: string }>;
+          };
+          const captured = paymentsResp?.items?.find(
+            (item) => item.status === 'captured' || item.status === 'authorized'
+          );
+          if (captured && captured.status === 'captured') {
+            record.status = 'paid';
+            record.razorpayPaymentId = captured.id;
+            record.date = new Date();
+            await record.save();
+          }
+        } catch {
+          // Ignore per-order Razorpay fetch errors during passive reconciliation
+        }
+      })
+    );
+  } catch {
+    // Non-fatal reconciliation error
+  }
 }
 
 export async function createRazorpayOrder(req: Request, res: Response): Promise<void> {
@@ -88,6 +138,7 @@ export async function createRazorpayOrder(req: Request, res: Response): Promise<
       supporterMessage,
       amount: roundedAmount,
       currency: 'INR',
+      paymentMethod: 'razorpay',
       razorpayOrderId: order.id,
       status: 'created',
       date: new Date(),
@@ -160,6 +211,7 @@ export async function verifyRazorpayPayment(req: Request, res: Response): Promis
     }
 
     paymentRecord.status = 'paid';
+    paymentRecord.paymentMethod = 'razorpay';
     paymentRecord.razorpayPaymentId = paymentId;
     paymentRecord.razorpaySignature = signature;
     paymentRecord.date = new Date();
@@ -174,6 +226,7 @@ export async function verifyRazorpayPayment(req: Request, res: Response): Promis
         supporterMessage: paymentRecord.supporterMessage,
         amount: paymentRecord.amount,
         currency: paymentRecord.currency,
+        paymentMethod: paymentRecord.paymentMethod,
         razorpayOrderId: paymentRecord.razorpayOrderId,
         razorpayPaymentId: paymentRecord.razorpayPaymentId,
         status: paymentRecord.status,
@@ -213,6 +266,164 @@ export async function markPaymentFailed(req: Request, res: Response): Promise<vo
   }
 }
 
+export async function reportUpiPayment(req: Request, res: Response): Promise<void> {
+  if (!isDBConnected()) {
+    await ensureDBConnected();
+  }
+  if (!isDBConnected()) {
+    res.status(503).json({ error: 'Database is unavailable.' });
+    return;
+  }
+
+  const body = req.body as Record<string, unknown>;
+  const rawUsername = typeof body.creatorUsername === 'string' ? body.creatorUsername.trim().toLowerCase() : '';
+  const supporterName = typeof body.supporterName === 'string' ? body.supporterName.trim() : '';
+  const supporterMessage = typeof body.supporterMessage === 'string' ? body.supporterMessage.trim() : '';
+  const utrNumber = typeof body.utrNumber === 'string' ? body.utrNumber.trim().toUpperCase() : '';
+  const amountInr = Number(body.amount);
+
+  if (!/^[a-z0-9_-]{2,32}$/.test(rawUsername)) {
+    res.status(400).json({ error: 'Invalid creator username.' });
+    return;
+  }
+
+  if (supporterName.length < 1 || supporterName.length > 80) {
+    res.status(400).json({ error: 'Please enter your name (1–80 characters).' });
+    return;
+  }
+
+  if (supporterMessage.length > 280) {
+    res.status(400).json({ error: 'Note must be 280 characters or fewer.' });
+    return;
+  }
+
+  if (!/^[A-Z0-9]{8,35}$/.test(utrNumber)) {
+    res.status(400).json({
+      error: 'Enter a valid 8–35 character UPI Reference / UTR number from your payment app.',
+    });
+    return;
+  }
+
+  if (!Number.isFinite(amountInr) || amountInr < 10 || amountInr > 100000) {
+    res.status(400).json({ error: 'Fund amount must be between ₹10 and ₹1,00,000.' });
+    return;
+  }
+
+  try {
+    const creator = await User.findOne({ username: rawUsername }, 'name username upiId upiQrImage upiQrMime').lean();
+    if (!creator) {
+      res.status(404).json({ error: 'Creator not found.' });
+      return;
+    }
+    if (!creator.upiId && !creator.upiQrImage && !creator.upiQrMime) {
+      res.status(400).json({ error: 'This creator has not enabled direct UPI payments.' });
+      return;
+    }
+
+    const duplicate = await Payment.exists({
+      creatorUsername: creator.username,
+      utrNumber,
+    });
+    if (duplicate) {
+      res.status(409).json({
+        error: 'This UPI Reference / UTR number has already been submitted for this creator.',
+      });
+      return;
+    }
+
+    const uniqueRef = `upi_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const paymentRecord = await Payment.create({
+      creatorUsername: creator.username,
+      supporterName,
+      supporterMessage,
+      amount: Math.round(amountInr),
+      currency: 'INR',
+      paymentMethod: 'upi',
+      utrNumber,
+      razorpayOrderId: uniqueRef,
+      razorpayPaymentId: `UPI-${utrNumber}`,
+      status: 'pending_upi',
+      date: new Date(),
+    });
+
+    res.status(201).json({
+      payment: {
+        id: paymentRecord._id.toString(),
+        creatorUsername: paymentRecord.creatorUsername,
+        supporterName: paymentRecord.supporterName,
+        supporterMessage: paymentRecord.supporterMessage,
+        amount: paymentRecord.amount,
+        currency: paymentRecord.currency,
+        paymentMethod: paymentRecord.paymentMethod,
+        utrNumber: paymentRecord.utrNumber,
+        razorpayOrderId: paymentRecord.razorpayOrderId,
+        razorpayPaymentId: paymentRecord.razorpayPaymentId,
+        status: paymentRecord.status,
+        date: paymentRecord.date,
+      },
+    });
+  } catch (error) {
+    console.error('Error submitting UPI payment report:', error);
+    res.status(500).json({ error: 'Could not record your UPI payment reference.' });
+  }
+}
+
+export async function resolveUpiPayment(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const paymentId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+  if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+    res.status(400).json({ error: 'Invalid payment record ID.' });
+    return;
+  }
+
+  const action = (req.body as Record<string, unknown> | undefined)?.action;
+  if (action !== 'confirm' && action !== 'reject') {
+    res.status(400).json({ error: 'Action must be "confirm" or "reject".' });
+    return;
+  }
+
+  try {
+    const payment = await Payment.findOne({
+      _id: paymentId,
+      creatorUsername: req.user.username,
+      paymentMethod: 'upi',
+    });
+
+    if (!payment) {
+      res.status(404).json({ error: 'UPI payment submission not found.' });
+      return;
+    }
+
+    payment.status = action === 'confirm' ? 'paid' : 'failed';
+    payment.date = new Date();
+    await payment.save();
+
+    res.json({
+      payment: {
+        _id: payment._id.toString(),
+        creatorUsername: payment.creatorUsername,
+        supporterName: payment.supporterName,
+        supporterMessage: payment.supporterMessage,
+        amount: payment.amount,
+        currency: payment.currency,
+        paymentMethod: payment.paymentMethod,
+        utrNumber: payment.utrNumber,
+        razorpayOrderId: payment.razorpayOrderId,
+        razorpayPaymentId: payment.razorpayPaymentId,
+        status: payment.status,
+        date: payment.date,
+      },
+    });
+  } catch (error) {
+    console.error('Error resolving UPI payment:', error);
+    res.status(500).json({ error: 'Failed to update UPI payment status.' });
+  }
+}
+
 export async function getPaymentReceipt(req: Request, res: Response): Promise<void> {
   if (!isDBConnected()) {
     await ensureDBConnected();
@@ -231,7 +442,7 @@ export async function getPaymentReceipt(req: Request, res: Response): Promise<vo
   try {
     const payment = await Payment.findOne(
       { razorpayPaymentId: paymentId, status: 'paid' },
-      'creatorUsername supporterName supporterMessage amount currency razorpayOrderId razorpayPaymentId status date'
+      'creatorUsername supporterName supporterMessage amount currency paymentMethod utrNumber razorpayOrderId razorpayPaymentId status date'
     ).lean();
 
     if (!payment) {
@@ -239,6 +450,7 @@ export async function getPaymentReceipt(req: Request, res: Response): Promise<vo
       return;
     }
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ payment });
   } catch {
     res.status(500).json({ error: 'Failed to load payment receipt.' });
@@ -252,14 +464,19 @@ export async function getMyPayments(req: AuthenticatedRequest, res: Response): P
   }
 
   if (!isDBConnected()) {
+    await ensureDBConnected();
+  }
+  if (!isDBConnected()) {
     res.status(503).json({ error: 'Database is unavailable.' });
     return;
   }
 
   try {
+    await reconcilePendingRazorpayOrders(req.user.username);
+
     const payments = await Payment.find(
       { creatorUsername: req.user.username },
-      'creatorUsername supporterName supporterMessage amount currency razorpayOrderId razorpayPaymentId status date'
+      'creatorUsername supporterName supporterMessage amount currency paymentMethod utrNumber razorpayOrderId razorpayPaymentId status date'
     )
       .sort({ date: -1 })
       .limit(100)
@@ -268,6 +485,7 @@ export async function getMyPayments(req: AuthenticatedRequest, res: Response): P
     const paidPayments = payments.filter((p) => p.status === 'paid');
     const totalRaised = paidPayments.reduce((sum, p) => sum + p.amount, 0);
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       payments,
       stats: {

@@ -39,9 +39,11 @@ export interface PaymentRecord {
   supporterMessage: string;
   amount: number;
   currency: string;
+  paymentMethod?: 'razorpay' | 'upi';
+  utrNumber?: string;
   razorpayOrderId: string;
   razorpayPaymentId: string;
-  status: 'created' | 'paid' | 'failed';
+  status: 'created' | 'pending_upi' | 'paid' | 'failed';
   date: string;
 }
 
@@ -81,6 +83,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     ...options,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   });
 
   const contentType = response.headers.get('content-type') || '';
@@ -177,6 +180,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ razorpay_order_id: orderId }),
     }),
+
+  reportUpiPayment: (payload: {
+    creatorUsername: string;
+    supporterName: string;
+    supporterMessage: string;
+    amount: number;
+    utrNumber: string;
+  }) =>
+    request<{ payment: PaymentRecord }>('/api/payments/upi-report', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resolveUpiPayment: (paymentId: string, action: 'confirm' | 'reject') =>
+    request<{ payment: PaymentRecord }>(
+      `/api/payments/${encodeURIComponent(paymentId)}/upi-status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ action }),
+      }
+    ),
 
   getPaymentReceipt: (paymentId: string) =>
     request<{ payment: PaymentRecord }>(`/api/payments/receipt/${encodeURIComponent(paymentId)}`),

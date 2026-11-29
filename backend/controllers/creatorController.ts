@@ -8,6 +8,7 @@ import {
 } from '../middleware/authMiddleware.ts';
 import { Payment } from '../models/Payment.ts';
 import { User } from '../models/User.ts';
+import { reconcilePendingRazorpayOrders } from './paymentController.ts';
 
 const RESERVED_USERNAMES = new Set([
   'login',
@@ -117,6 +118,7 @@ export async function listCreators(req: Request, res: Response): Promise<void> {
       };
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ creators: enriched, dbConnected: true });
   } catch (error) {
     console.error('Error listing creators:', error);
@@ -155,10 +157,12 @@ export async function getCreatorByUsername(req: Request, res: Response): Promise
       return;
     }
 
+    await reconcilePendingRazorpayOrders(username);
+
     const [supporters, statsAgg] = await Promise.all([
       Payment.find(
         { creatorUsername: username, status: 'paid' },
-        'supporterName supporterMessage amount currency date razorpayPaymentId status'
+        'supporterName supporterMessage amount currency paymentMethod utrNumber date razorpayPaymentId status'
       )
         .sort({ date: -1 })
         .limit(30)
@@ -177,6 +181,7 @@ export async function getCreatorByUsername(req: Request, res: Response): Promise
 
     const stats = statsAgg[0] || { totalRaised: 0, supportersCount: 0 };
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       creator: {
         name: creator.name,

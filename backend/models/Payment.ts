@@ -1,6 +1,7 @@
 import mongoose, { Document, Model, Schema } from 'mongoose';
 
-export type PaymentStatus = 'created' | 'paid' | 'failed';
+export type PaymentStatus = 'created' | 'pending_upi' | 'paid' | 'failed';
+export type PaymentMethodType = 'razorpay' | 'upi';
 
 export interface IPayment extends Document {
   creatorUsername: string;
@@ -8,6 +9,8 @@ export interface IPayment extends Document {
   supporterMessage: string;
   amount: number;
   currency: string;
+  paymentMethod: PaymentMethodType;
+  utrNumber: string;
   razorpayOrderId: string;
   razorpayPaymentId: string;
   razorpaySignature: string;
@@ -46,6 +49,17 @@ const paymentSchema = new Schema<IPayment>(
       default: 'INR',
       uppercase: true,
     },
+    paymentMethod: {
+      type: String,
+      enum: ['razorpay', 'upi'],
+      default: 'razorpay',
+    },
+    utrNumber: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 40,
+    },
     razorpayOrderId: {
       type: String,
       required: true,
@@ -62,7 +76,7 @@ const paymentSchema = new Schema<IPayment>(
     },
     status: {
       type: String,
-      enum: ['created', 'paid', 'failed'],
+      enum: ['created', 'pending_upi', 'paid', 'failed'],
       default: 'created',
       index: true,
     },

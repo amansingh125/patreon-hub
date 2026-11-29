@@ -57,6 +57,12 @@ export function CreatorProfilePage() {
   const [upiCopied, setUpiCopied] = useState(false);
   const [upiSelectedAmount, setUpiSelectedAmount] = useState<number>(50);
   const [qrExpanded, setQrExpanded] = useState(false);
+  const [upiReportOpen, setUpiReportOpen] = useState(false);
+  const [upiSupporterName, setUpiSupporterName] = useState('');
+  const [upiUtrNumber, setUpiUtrNumber] = useState('');
+  const [upiNote, setUpiNote] = useState('');
+  const [upiSubmitting, setUpiSubmitting] = useState(false);
+  const [upiSubmittedMsg, setUpiSubmittedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -66,6 +72,8 @@ export function CreatorProfilePage() {
       setPaymentError(null);
       setPaymentMethod('razorpay');
       setQrExpanded(false);
+      setUpiReportOpen(false);
+      setUpiSubmittedMsg(null);
       try {
         const res = await api.getCreatorByUsername(username);
         if (active) {
@@ -92,6 +100,31 @@ export function CreatorProfilePage() {
     }
     return () => {
       active = false;
+    };
+  }, [username]);
+
+  useEffect(() => {
+    if (!username) return;
+    const refreshStatsQuietly = async () => {
+      try {
+        const res = await api.getCreatorByUsername(username);
+        setCreator(res.creator);
+        setStats(res.stats);
+        setSupporters(res.supporters);
+      } catch {
+        // Ignore silent background refresh failures
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshStatsQuietly();
+      }
+    };
+    window.addEventListener('focus', refreshStatsQuietly);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', refreshStatsQuietly);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [username]);
 
@@ -170,6 +203,11 @@ export function CreatorProfilePage() {
             });
 
             if (verification.verified) {
+              setStats((prev) => ({
+                totalRaised: prev.totalRaised + verification.payment.amount,
+                supportersCount: prev.supportersCount + 1,
+              }));
+              setSupporters((prev) => [verification.payment, ...prev]);
               showToast('Payment verified! Thank you for funding this creator.', 'success');
               navigate(
                 `/payment-success?paymentId=${encodeURIComponent(
@@ -218,6 +256,35 @@ export function CreatorProfilePage() {
       setPaymentError(msg);
       showToast(msg, 'error');
       setPaying(false);
+    }
+  };
+
+  const handleUpiReportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!creator) return;
+    setUpiSubmitting(true);
+    setUpiSubmittedMsg(null);
+    try {
+      const res = await api.reportUpiPayment({
+        creatorUsername: creator.username,
+        supporterName: upiSupporterName.trim(),
+        supporterMessage: upiNote.trim(),
+        amount: upiSelectedAmount,
+        utrNumber: upiUtrNumber.trim().toUpperCase(),
+      });
+      setUpiSubmittedMsg(
+        `UPI reference ${res.payment.utrNumber} (₹${res.payment.amount}) submitted! It will appear in Recent Supporters once @${creator.username} confirms receipt.`
+      );
+      setUpiSupporterName('');
+      setUpiUtrNumber('');
+      setUpiNote('');
+      setUpiReportOpen(false);
+      showToast('UPI payment reference submitted for creator confirmation.', 'success');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to submit UPI reference.';
+      showToast(msg, 'error');
+    } finally {
+      setUpiSubmitting(false);
     }
   };
 
@@ -543,8 +610,103 @@ export function CreatorProfilePage() {
                 })()}
               </div>
 
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-zinc-800">
+                    Already paid via UPI app?
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpiReportOpen((prev) => !prev);
+                      setUpiSubmittedMsg(null);
+                    }}
+                    className="text-xs font-semibold text-amber-700 hover:text-amber-800 cursor-pointer"
+                  >
+                    {upiReportOpen ? 'Hide form' : 'Submit Ref / UTR'}
+                  </button>
+                </div>
+
+                {upiSubmittedMsg && (
+                  <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 leading-relaxed">
+                    {upiSubmittedMsg}
+                  </p>
+                )}
+
+                {upiReportOpen && (
+                  <form onSubmit={handleUpiReportSubmit} className="space-y-3 pt-1">
+                    <div>
+                      <label
+                        htmlFor="upi-supporter-name"
+                        className="block text-[11px] font-medium text-zinc-700 mb-1"
+                      >
+                        Your Name
+                      </label>
+                      <input
+                        id="upi-supporter-name"
+                        type="text"
+                        required
+                        maxLength={80}
+                        value={upiSupporterName}
+                        onChange={(e) => setUpiSupporterName(e.target.value)}
+                        placeholder="Aarav Sharma"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-amber-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="upi-utr-number"
+                        className="block text-[11px] font-medium text-zinc-700 mb-1"
+                      >
+                        UPI Reference / UTR Number (12 digits)
+                      </label>
+                      <input
+                        id="upi-utr-number"
+                        type="text"
+                        required
+                        minLength={8}
+                        maxLength={35}
+                        value={upiUtrNumber}
+                        onChange={(e) => setUpiUtrNumber(e.target.value.toUpperCase())}
+                        placeholder="433412345678"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-950 focus:border-amber-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="upi-note"
+                        className="block text-[11px] font-medium text-zinc-700 mb-1"
+                      >
+                        Note (optional)
+                      </label>
+                      <input
+                        id="upi-note"
+                        type="text"
+                        maxLength={280}
+                        value={upiNote}
+                        onChange={(e) => setUpiNote(e.target.value)}
+                        placeholder="Sent via GPay / PhonePe"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-amber-600 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={upiSubmitting}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {upiSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      <span>
+                        {upiSubmitting
+                          ? 'Submitting...'
+                          : `Submit ₹${upiSelectedAmount.toLocaleString('en-IN')} UPI Reference`}
+                      </span>
+                    </button>
+                  </form>
+                )}
+              </div>
+
               <p className="text-xs leading-relaxed text-zinc-500">
-                Use <strong>Payment Request</strong> (Razorpay) to receive an automated collect notification on your phone without entering any amount manually.
+                Use <strong>Payment Request</strong> (Razorpay) for instant automatic verification, or submit your UTR above after paying by UPI QR so the creator can confirm it.
               </p>
             </div>
           ) : (

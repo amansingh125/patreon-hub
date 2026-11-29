@@ -1,6 +1,6 @@
 import jsQR from 'jsqr';
-import { Check, Copy, ExternalLink, Loader2, QrCode, Search, Trash2, Upload, X, ZoomIn } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Loader2, QrCode, RefreshCw, Search, Trash2, Upload, X, ZoomIn } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ImageWithFallback } from '../components/ImageWithFallback';
 import { QrLightboxModal } from '../components/QrLightboxModal';
@@ -34,7 +34,9 @@ export function DashboardPage() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [stats, setStats] = useState({ totalRaised: 0, supportersCount: 0 });
   const [paymentsLoading, setPaymentsLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'failed' | 'created'>('all');
+  const [refreshingPayments, setRefreshingPayments] = useState(false);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'pending_upi' | 'failed' | 'created'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copied, setCopied] = useState(false);
   const [qrExpanded, setQrExpanded] = useState(false);
@@ -59,30 +61,69 @@ export function DashboardPage() {
     }
   }, [user]);
 
-  useEffect(() => {
-    let active = true;
-    async function loadPayments() {
-      setPaymentsLoading(true);
+  const fetchPayments = useCallback(
+    async (silent = false) => {
+      if (silent) {
+        setRefreshingPayments(true);
+      } else {
+        setPaymentsLoading(true);
+      }
       try {
         const res = await api.getMyPayments();
-        if (active) {
-          setPayments(res.payments);
-          setStats(res.stats);
-        }
+        setPayments(res.payments);
+        setStats(res.stats);
       } catch (error) {
-        if (active) {
+        if (!silent) {
           const msg = error instanceof Error ? error.message : 'Failed to load payment records.';
           showToast(msg, 'error');
         }
       } finally {
-        if (active) setPaymentsLoading(false);
+        setPaymentsLoading(false);
+        setRefreshingPayments(false);
       }
-    }
-    loadPayments();
-    return () => {
-      active = false;
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    void fetchPayments(false);
+  }, [fetchPayments]);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      void fetchPayments(true);
     };
-  }, [showToast]);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchPayments(true);
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [fetchPayments]);
+
+  const handleResolveUpi = async (paymentId: string, action: 'confirm' | 'reject') => {
+    setResolvingId(paymentId);
+    try {
+      await api.resolveUpiPayment(paymentId, action);
+      await fetchPayments(true);
+      showToast(
+        action === 'confirm'
+          ? 'UPI payment confirmed and added to your verified totals.'
+          : 'UPI submission marked as failed.',
+        action === 'confirm' ? 'success' : 'info'
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to update UPI payment.';
+      showToast(msg, 'error');
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   const publicUrl =
     typeof window !== 'undefined' && user
@@ -645,25 +686,45 @@ export function DashboardPage() {
                 Received Support History
               </h2>
               <p className="mt-0.5 text-sm text-zinc-600">
-                Real-time Razorpay transactions recorded for @{user.username}.
+                Verified Razorpay &amp; UPI contributions recorded for @{user.username}.
               </p>
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1">
-              {(['all', 'paid', 'failed', 'created'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setStatusFilter(tab)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    statusFilter === tab
-                      ? 'bg-white text-zinc-950 shadow-sm'
-                      : 'text-zinc-600 hover:text-zinc-950'
-                  }`}
-                >
-                  {tab === 'created' ? 'Pending' : tab}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void fetchPayments(true)}
+                disabled={refreshingPayments}
+                aria-label="Refresh payment records"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshingPayments ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh</span>
+              </button>
+
+              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-100 p-1">
+                {(['all', 'paid', 'pending_upi', 'failed', 'created'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setStatusFilter(tab)}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      statusFilter === tab
+                        ? 'bg-white text-zinc-950 shadow-sm'
+                        : 'text-zinc-600 hover:text-zinc-950'
+                    }`}
+                  >
+                    {tab === 'created'
+                      ? 'Pending'
+                      : tab === 'pending_upi'
+                        ? 'UPI Review'
+                        : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -726,6 +787,30 @@ export function DashboardPage() {
                       <td className="py-3 px-3 align-top text-xs font-medium">
                         {payment.status === 'paid' ? (
                           <span className="text-emerald-700">Paid</span>
+                        ) : payment.status === 'pending_upi' ? (
+                          <div className="space-y-1.5">
+                            <span className="block text-amber-700">UPI Review</span>
+                            {payment._id && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={resolvingId === payment._id}
+                                  onClick={() => void handleResolveUpi(payment._id!, 'confirm')}
+                                  className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={resolvingId === payment._id}
+                                  onClick={() => void handleResolveUpi(payment._id!, 'reject')}
+                                  className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         ) : payment.status === 'failed' ? (
                           <span className="text-red-600">Failed</span>
                         ) : (
