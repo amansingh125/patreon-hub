@@ -40,7 +40,11 @@ function getAppBaseUrl(req: Request): string {
     ).replace(/\/+$/, '');
     try {
       const envHost = new URL(normalizedEnvUrl).host;
-      if (hostHeader && !isLocalHost(hostHeader) && isLocalHost(envHost)) {
+      if (
+        hostHeader &&
+        !isLocalHost(hostHeader) &&
+        (isLocalHost(envHost) || (Boolean(process.env.VERCEL) && envHost !== hostHeader))
+      ) {
         return requestOrigin;
       }
       return normalizedEnvUrl;
@@ -50,6 +54,33 @@ function getAppBaseUrl(req: Request): string {
   }
 
   return requestOrigin || 'http://localhost:3000';
+}
+
+function getGitHubCallbackUrl(req: Request): string {
+  const hostHeader =
+    getFirstHeaderValue(req.headers['x-forwarded-host']) ||
+    getFirstHeaderValue(req.get('host'));
+
+  const rawCallbackUrl = (
+    process.env.GITHUB_CALLBACK_URL ||
+    process.env.GITHUB_REDIRECT_URI ||
+    ''
+  ).trim();
+
+  if (rawCallbackUrl) {
+    try {
+      const parsed = new URL(
+        /^https?:\/\//i.test(rawCallbackUrl) ? rawCallbackUrl : `https://${rawCallbackUrl}`
+      );
+      if (!(hostHeader && !isLocalHost(hostHeader) && isLocalHost(parsed.host))) {
+        return parsed.toString().replace(/\/+$/, '');
+      }
+    } catch {
+      // Fall back to derived app base URL + /auth/callback
+    }
+  }
+
+  return `${getAppBaseUrl(req)}/auth/callback`;
 }
 
 function sanitizeUsernameBase(raw: string): string {
@@ -93,8 +124,7 @@ export function getGitHubAuthUrl(req: Request, res: Response): void {
     return;
   }
 
-  const appUrl = getAppBaseUrl(req);
-  const redirectUri = `${appUrl}/auth/callback`;
+  const redirectUri = getGitHubCallbackUrl(req);
   const state = createOAuthState();
 
   const params = new URLSearchParams({
@@ -204,7 +234,7 @@ export async function handleGitHubCallback(req: Request, res: Response): Promise
 
   try {
     const appUrl = getAppBaseUrl(req);
-    const redirectUri = `${appUrl}/auth/callback`;
+    const redirectUri = getGitHubCallbackUrl(req);
 
     const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
