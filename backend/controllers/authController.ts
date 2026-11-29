@@ -8,6 +8,7 @@ import {
   SESSION_COOKIE_NAME,
   verifyOAuthState,
 } from '../middleware/authMiddleware.ts';
+import { Payment } from '../models/Payment.ts';
 import { User } from '../models/User.ts';
 
 function getFirstHeaderValue(header: string | string[] | undefined): string {
@@ -379,4 +380,52 @@ export function logoutUser(req: Request, res: Response): void {
     path: '/',
   });
   res.json({ success: true });
+}
+
+export async function deleteCurrentUserAccount(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const body = req.body as Record<string, unknown> | undefined;
+  const confirmUsername =
+    typeof body?.confirmUsername === 'string'
+      ? body.confirmUsername.trim().replace(/^@/, '').toLowerCase()
+      : '';
+
+  if (!confirmUsername || confirmUsername !== req.user.username.toLowerCase()) {
+    res.status(400).json({
+      error: `Please type your username (${req.user.username}) to confirm account deletion.`,
+    });
+    return;
+  }
+
+  try {
+    const userId = req.user._id;
+    const creatorUsername = req.user.username;
+
+    await Promise.all([
+      Payment.deleteMany({ creatorUsername }),
+      User.deleteOne({ _id: userId }),
+    ]);
+
+    const appUrl = getAppBaseUrl(req);
+    const useHttpsCookie = isHttpsRequest(req, appUrl);
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: useHttpsCookie,
+      sameSite: useHttpsCookie ? 'none' : 'lax',
+      ...(useHttpsCookie ? { partitioned: true } : {}),
+      path: '/',
+    });
+
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Error deleting account:', error);
+    res.status(500).json({ error: 'Failed to delete account. Please try again.' });
+  }
 }

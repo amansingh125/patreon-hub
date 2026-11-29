@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  deleteCurrentUserAccount,
   getCurrentUser,
   getGitHubAuthUrl,
   handleGitHubCallback,
@@ -12,6 +13,7 @@ const router = Router();
 router.get('/github/url', getGitHubAuthUrl);
 router.get(['/callback', '/callback/'], handleGitHubCallback);
 router.get('/me', requireAuth, getCurrentUser);
+router.delete('/me', requireAuth, deleteCurrentUserAccount);
 router.post('/logout', logoutUser);
 
 export default router;

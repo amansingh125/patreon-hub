@@ -1,7 +1,7 @@
 import jsQR from 'jsqr';
-import { Check, Copy, ExternalLink, Loader2, QrCode, Search, Trash2, Upload, ZoomIn } from 'lucide-react';
+import { Check, Copy, ExternalLink, Loader2, QrCode, Search, Trash2, Upload, X, ZoomIn } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ImageWithFallback } from '../components/ImageWithFallback';
 import { QrLightboxModal } from '../components/QrLightboxModal';
 import { extractUpiIdFromPayload, isValidUpiId, UpiQrCanvas } from '../components/UpiQrCanvas';
@@ -12,7 +12,8 @@ import { api, PaymentRecord } from '../services/api';
 const DEFAULT_AVATAR = '/src/assets/images/avatar_sample_creator_1795800310204.jpg';
 
 export function DashboardPage() {
-  const { user, setUser } = useAuth();
+  const { user, setUser, deleteAccount } = useAuth();
+  const navigate = useNavigate();
   const { showToast } = useToast();
 
   const [name, setName] = useState(user?.name || '');
@@ -37,6 +38,9 @@ export function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [copied, setCopied] = useState(false);
   const [qrExpanded, setQrExpanded] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useEffect(() => {
     if (user) {
@@ -188,6 +192,39 @@ export function DashboardPage() {
       showToast(msg, 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!deleteModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingAccount) {
+        setDeleteModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteModalOpen, deletingAccount]);
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const cleaned = deleteConfirmText.trim().replace(/^@/, '').toLowerCase();
+    if (cleaned !== user.username.toLowerCase()) {
+      showToast(`Type "${user.username}" to confirm account deletion.`, 'error');
+      return;
+    }
+
+    setDeletingAccount(true);
+    try {
+      await deleteAccount(cleaned);
+      setDeleteModalOpen(false);
+      navigate('/', { replace: true });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete account.';
+      showToast(msg, 'error');
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -578,6 +615,26 @@ export function DashboardPage() {
               <span>{saving ? 'Saving changes...' : 'Save profile'}</span>
             </button>
           </form>
+
+          <div className="mt-8 border-t border-zinc-200 pt-6">
+            <h3 className="font-display text-sm font-semibold text-zinc-950">
+              Delete Account
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-600">
+              Permanently remove your creator profile, public funding page, uploaded QR image, and payment records.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteConfirmText('');
+                setDeleteModalOpen(true);
+              }}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Delete my account</span>
+            </button>
+          </div>
         </section>
 
         {/* Received Support Payments Ledger */}
@@ -727,6 +784,87 @@ export function DashboardPage() {
             : null
         }
       />
+
+      {deleteModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+          onClick={() => {
+            if (!deletingAccount) setDeleteModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/70 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
+          >
+            <button
+              type="button"
+              disabled={deletingAccount}
+              onClick={() => setDeleteModalOpen(false)}
+              aria-label="Close delete account confirmation"
+              className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <h3
+              id="delete-account-title"
+              className="font-display text-lg font-semibold text-zinc-950 pr-8"
+            >
+              Delete Patreon Hub account
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-zinc-600">
+              This will permanently delete your creator page (<span className="font-mono text-zinc-900">/{user.username}</span>), profile settings, QR image, and payment history. This action cannot be undone.
+            </p>
+
+            <form onSubmit={handleDeleteAccount} className="mt-5 space-y-4">
+              <div>
+                <label
+                  htmlFor="confirm-delete-username"
+                  className="block text-xs font-medium text-zinc-700 mb-1.5"
+                >
+                  Type <span className="font-mono font-semibold text-zinc-950">{user.username}</span> to confirm
+                </label>
+                <input
+                  id="confirm-delete-username"
+                  type="text"
+                  autoComplete="off"
+                  required
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder={user.username}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2 font-mono text-sm text-zinc-950 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-600/20"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => setDeleteModalOpen(false)}
+                  className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingAccount ||
+                    deleteConfirmText.trim().replace(/^@/, '').toLowerCase() !==
+                      user.username.toLowerCase()
+                  }
+                  className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {deletingAccount && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  <span>{deletingAccount ? 'Deleting...' : 'Permanently delete'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -105,6 +105,12 @@ export const api = {
 
   getCurrentUser: () => request<{ user: UserProfile }>('/api/auth/me'),
 
+  deleteAccount: (confirmUsername: string) =>
+    request<{ deleted: boolean }>('/api/auth/me', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmUsername }),
+    }),
+
   logout: () => request<{ success: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   listCreators: (q?: string) => {

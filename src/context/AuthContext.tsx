@@ -14,6 +14,7 @@ interface AuthContextValue {
   retryDatabaseConnection: () => Promise<boolean>;
   loginWithGitHub: () => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: (confirmUsername: string) => Promise<void>;
   setUser: React.Dispatch<React.SetStateAction<UserProfile | null>>;
 }
 
@@ -132,6 +133,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
+  const deleteAccount = useCallback(
+    async (confirmUsername: string) => {
+      await api.deleteAccount(confirmUsername);
+      setAuthToken(null);
+      setUser(null);
+      showToast('Your Patreon Hub account has been permanently deleted.', 'info');
+    },
+    [showToast]
+  );
+
   const retryDatabaseConnection = useCallback(async (): Promise<boolean> => {
     setRetryingDb(true);
     try {
@@ -165,6 +176,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         retryDatabaseConnection,
         loginWithGitHub,
         logout,
+        deleteAccount,
         setUser,
       }}
     >
