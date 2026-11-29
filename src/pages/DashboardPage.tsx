@@ -36,6 +36,8 @@ export function DashboardPage() {
   const [paymentsLoading, setPaymentsLoading] = useState(true);
   const [refreshingPayments, setRefreshingPayments] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [paymentToDelete, setPaymentToDelete] = useState<PaymentRecord | null>(null);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'pending_upi' | 'failed' | 'created'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copied, setCopied] = useState(false);
@@ -122,6 +124,34 @@ export function DashboardPage() {
       showToast(msg, 'error');
     } finally {
       setResolvingId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!paymentToDelete) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingPaymentId) {
+        setPaymentToDelete(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [paymentToDelete, deletingPaymentId]);
+
+  const handleConfirmDeletePayment = async () => {
+    const id = paymentToDelete?._id;
+    if (!id) return;
+    setDeletingPaymentId(id);
+    try {
+      await api.deletePayment(id);
+      setPaymentToDelete(null);
+      await fetchPayments(true);
+      showToast('Supporter record deleted.', 'info');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete supporter record.';
+      showToast(msg, 'error');
+    } finally {
+      setDeletingPaymentId(null);
     }
   };
 
@@ -761,10 +791,11 @@ export function DashboardPage() {
                 <thead>
                   <tr className="border-b border-zinc-200 text-xs font-medium text-zinc-500">
                     <th className="py-2.5 pr-4">Supporter</th>
-                    <th className="py-2.5 px-3">Razorpay ID</th>
+                    <th className="py-2.5 px-3">Payment / Ref ID</th>
                     <th className="py-2.5 px-3">Status</th>
                     <th className="py-2.5 px-3 text-right">Amount</th>
-                    <th className="py-2.5 pl-3 text-right">Date</th>
+                    <th className="py-2.5 px-3 text-right">Date</th>
+                    <th className="py-2.5 pl-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -820,12 +851,25 @@ export function DashboardPage() {
                       <td className="py-3 px-3 align-top text-right font-mono font-medium text-zinc-950 tabular-nums">
                         ₹{payment.amount.toLocaleString('en-IN')}
                       </td>
-                      <td className="py-3 pl-3 align-top text-right font-mono text-xs text-zinc-500 tabular-nums whitespace-nowrap">
+                      <td className="py-3 px-3 align-top text-right font-mono text-xs text-zinc-500 tabular-nums whitespace-nowrap">
                         {new Date(payment.date).toLocaleDateString('en-IN', {
                           day: '2-digit',
                           month: 'short',
                           year: 'numeric',
                         })}
+                      </td>
+                      <td className="py-3 pl-3 align-top text-right">
+                        {payment._id && (
+                          <button
+                            type="button"
+                            onClick={() => setPaymentToDelete(payment)}
+                            aria-label={`Delete supporter record for ${payment.supporterName}`}
+                            title="Delete supporter record"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -947,6 +991,73 @@ export function DashboardPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {paymentToDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-supporter-title"
+          onClick={() => {
+            if (!deletingPaymentId) setPaymentToDelete(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/70 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
+          >
+            <button
+              type="button"
+              disabled={Boolean(deletingPaymentId)}
+              onClick={() => setPaymentToDelete(null)}
+              aria-label="Close delete supporter confirmation"
+              className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <h3
+              id="delete-supporter-title"
+              className="font-display text-lg font-semibold text-zinc-950 pr-8"
+            >
+              Delete supporter record
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-zinc-600">
+              Remove <span className="font-semibold text-zinc-950">{paymentToDelete.supporterName}</span> (
+              <span className="font-mono text-zinc-900">
+                ₹{paymentToDelete.amount.toLocaleString('en-IN')}
+              </span>
+              , ID:{' '}
+              <span className="font-mono text-xs text-zinc-800">
+                {paymentToDelete.razorpayPaymentId || paymentToDelete.razorpayOrderId}
+              </span>
+              ) from your support history and public supporter totals?
+            </p>
+
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={Boolean(deletingPaymentId)}
+                onClick={() => setPaymentToDelete(null)}
+                className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingPaymentId)}
+                onClick={() => void handleConfirmDeletePayment()}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {deletingPaymentId && (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>{deletingPaymentId ? 'Deleting...' : 'Delete record'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

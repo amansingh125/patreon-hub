@@ -424,6 +424,47 @@ export async function resolveUpiPayment(req: AuthenticatedRequest, res: Response
   }
 }
 
+export async function deleteSupporterPayment(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  if (!isDBConnected()) {
+    await ensureDBConnected();
+  }
+  if (!isDBConnected()) {
+    res.status(503).json({ error: 'Database is unavailable.' });
+    return;
+  }
+
+  const paymentId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+  if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+    res.status(400).json({ error: 'Invalid supporter record ID.' });
+    return;
+  }
+
+  try {
+    const deleted = await Payment.findOneAndDelete({
+      _id: paymentId,
+      creatorUsername: req.user.username,
+    });
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Supporter record not found.' });
+      return;
+    }
+
+    res.json({ deleted: true, id: paymentId });
+  } catch (error) {
+    console.error('Error deleting supporter record:', error);
+    res.status(500).json({ error: 'Failed to delete supporter record.' });
+  }
+}
+
 export async function getPaymentReceipt(req: Request, res: Response): Promise<void> {
   if (!isDBConnected()) {
     await ensureDBConnected();

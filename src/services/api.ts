@@ -202,6 +202,14 @@ export const api = {
       }
     ),
 
+  deletePayment: (paymentId: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/payments/${encodeURIComponent(paymentId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
   getPaymentReceipt: (paymentId: string) =>
     request<{ payment: PaymentRecord }>(`/api/payments/receipt/${encodeURIComponent(paymentId)}`),
 
